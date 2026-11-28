@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Pick" />
+  <title>Pick</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; padding: 0; background: #f8f4ff; }
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    const COLORS = [
+      { bg: "#FF6B6B", light: "#FFE5E5", text: "#fff" },
+      { bg: "#4ECDC4", light: "#E0FAF8", text: "#fff" },
+      { bg: "#FFE66D", light: "#FFFBE0", text: "#222" },
+      { bg: "#A78BFA", light: "#EDE9FE", text: "#fff" },
+      { bg: "#F97316", light: "#FFF0E5", text: "#fff" },
+      { bg: "#34D399", light: "#D1FAE5", text: "#fff" },
+    ];
+
+    const CONFETTI_COLORS = ["#FF6B6B","#4ECDC4","#FFE66D","#A78BFA","#F97316","#34D399"];
+
+    const ROUND_NAMES = [
+      "Threes", "Fours", "Fives", "Sixes", "Sevens",
+      "Eights", "Nines", "Tens", "Jacks", "Queens", "Kings", "Aces"
+    ];
+
+    function useLocalStorage(key, init) {
+      const [val, setVal] = useState(() => {
+        try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : init; } catch { return init; }
+      });
+      useEffect(() => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }, [key, val]);
+      return [val, setVal];
+    }
+
+    function Confetti({ active }) {
+      const canvasRef = useRef(null);
+      useEffect(() => {
+        if (!active) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        canvas.width = canvas.offsetWidth;
+        canvas.height = canvas.offsetHeight;
+        const pieces = Array.from({ length: 80 }, () => ({
+          x: Math.random() * canvas.width,
+          y: -20 - Math.random() * 100,
+          r: 5 + Math.random() * 8,
+          color: CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+          vx: (Math.random() - 0.5) * 4,
+          vy: 3 + Math.random() * 4,
+          rot: Math.random() * 360,
+          vrot: (Math.random() - 0.5) * 10,
+        }));
+        let frame;
+        const draw = () => {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          pieces.forEach(p => {
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate((p.rot * Math.PI) / 180);
+            ctx.fillStyle = p.color;
+            ctx.fillRect(-p.r / 2, -p.r / 2, p.r, p.r * 0.6);
+            ctx.restore();
+            p.x += p.vx; p.y += p.vy; p.rot += p.vrot;
+          });
+          if (pieces.some(p => p.y < canvas.height + 30)) frame = requestAnimationFrame(draw);
+        };
+        draw();
+        return () => cancelAnimationFrame(frame);
+      }, [active]);
+      if (!active) return null;
+      return <canvas ref={canvasRef} style={{ position:"fixed",top:0,left:0,width:"100%",height:"100%",pointerEvents:"none",zIndex:999 }} />;
+    }
+
+    function ScoreRing({ score, max, color }) {
+      const r = 28, circ = 2 * Math.PI * r;
+      const pct = max > 0 ? Math.min(score / max, 1) : 0;
+      return (
+        <svg width="72" height="72" style={{ transform: "rotate(-90deg)" }}>
+          <circle cx="36" cy="36" r={r} fill="none" stroke="#f0f0f0" strokeWidth="6" />
+          <circle cx="36" cy="36" r={r} fill="none" stroke={color} strokeWidth="6"
+            strokeDasharray={circ} strokeDashoffset={circ * (1 - pct)}
+            strokeLinecap="round" style={{ transition: "stroke-dashoffset 0.5s ease" }} />
+        </svg>
+      );
+    }
+
+    function App() {
+      // Game-in-progress state is saved so a reload doesn't lose the game
+      const [screen, setScreen] = useLocalStorage("pickScreen", "home");
+      const [players, setPlayers] = useLocalStorage("pickPlayers", []);
+      const [rounds, setRounds] = useLocalStorage("pickRounds", []);
+      const [gameName, setGameName] = useLocalStorage("pickGameName", "Pick");
+      const [gameId, setGameId] = useLocalStorage("pickGameId", null);
+      const [history, setHistory] = useLocalStorage("scoreHistory", []);
+      const [newPlayer, setNewPlayer] = useState("");
+      const [roundInput, setRoundInput] = useLocalStorage("pickRoundInput", {});
+      const [winner, setWinner] = useLocalStorage("pickWinner", null);
+      const [showConfetti, setShowConfetti] = useState(false);
+      const [editingName, setEditingName] = useState(false);
+      const [editingRound, setEditingRound] = useState(null);
+      const [editInput, setEditInput] = useState({});
+      const [wentOut, setWentOut] = useLocalStorage("pickWentOut", {});
+      const [roundWentOut, setRoundWentOut] = useState(null);
+      const [editWentOut, setEditWentOut] = useState(null);
+
+      const totals = players.map(p => ({
+        ...p,
+        total: rounds.reduce((sum, r) => sum + (r[p.id] || 0), 0),
+      }));
+      const minTotal = Math.min(...totals.map(t => t.total), 0);
+      const maxTotal = Math.max(...totals.map(t => t.total), 1);
+      const sorted = [...totals].sort((a, b) => a.total - b.total);
+
+      function addPlayer() {
+        const name = newPlayer.trim();
+        if (!name) return;
+        const id = Date.now().toString();
+        // Use the first color nobody has; only repeat once all 6 are taken
+        const used = players.map(p => p.color.bg);
+        const color = COLORS.find(c => !used.includes(c.bg)) || COLORS[players.length % COLORS.length];
+        setPlayers(prev => [...prev, { id, name, color }]);
+        setNewPlayer("");
+      }
+
+      function removePlayer(id) {
+        setPlayers(prev => prev.filter(p => p.id !== id));
+        setRounds(prev => prev.map(r => { const c = { ...r }; delete c[id]; return c; }));
+      }
+
+      function startGame() {
+        if (players.length < 2) return;
+        setRounds([]);
+        setWinner(null);
+        setWentOut({});
+        setRoundInput({});
+        setGameId(Date.now());
+        setScreen("game");
+      }
+
+      function finishGame(finalRounds, allPlayers) {
+        const newTotals = allPlayers.map(p => ({
+          ...p,
+          total: finalRounds.reduce((sum, r) => sum + (r[p.id] || 0), 0),
+        }));
+        const w = [...newTotals].sort((a, b) => a.total - b.total)[0];
+        const alreadyFinished = winner !== null;
+        setWinner(w);
+        if (!alreadyFinished) {
+          setShowConfetti(true);
+          setTimeout(() => setShowConfetti(false), 3500);
+        }
+        const id = gameId ?? Date.now();
+        if (gameId == null) setGameId(id);
+        const record = {
+          id,
+          game: gameName,
+          date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+          players: newTotals.map(t => ({ name: t.name, score: t.total, color: t.color })),
+          winner: w.name,
+        };
+        // Editing a finished game updates its history entry instead of adding a second one
+        setHistory(prev => {
+          const i = prev.findIndex(r => r.id === id);
+          if (i === -1) return [record, ...prev].slice(0, 20);
+          const copy = [...prev];
+          copy[i] = { ...record, date: prev[i].date };
+          return copy;
+        });
+      }
+
+      function addRound() {
+        const scores = {};
+        let hasAny = false;
+        players.forEach(p => {
+          const v = parseInt(roundInput[p.id] || "0", 10);
+          scores[p.id] = isNaN(v) ? 0 : v;
+          if (roundInput[p.id] !== undefined && roundInput[p.id] !== "") hasAny = true;
+        });
+        if (!hasAny) return;
+        const newRounds = [...rounds, scores];
+        setRounds(newRounds);
+        setWentOut(prev => ({ ...prev, [newRounds.length - 1]: roundWentOut }));
+        setRoundInput({});
+        setRoundWentOut(null);
+        if (newRounds.length === ROUND_NAMES.length) {
+          finishGame(newRounds, players);
+        }
+      }
+
+      function openEditRound(index) {
+        setEditingRound(index);
+        const existing = rounds[index];
+        const prefilled = {};
+        players.forEach(p => { prefilled[p.id] = String(existing[p.id] ?? 0); });
+        setEditInput(prefilled);
+        setEditWentOut(wentOut[index] ?? null);
+      }
+
+      function saveEditedRound() {
+        const updated = rounds.map((r, i) => {
+          if (i !== editingRound) return r;
+          const scores = {};
+          players.forEach(p => {
+            const v = parseInt(editInput[p.id] ?? "0", 10);
+            scores[p.id] = isNaN(v) ? 0 : v;
+          });
+          return scores;
+        });
+        setRounds(updated);
+        setWentOut(prev => ({ ...prev, [editingRound]: editWentOut }));
+        setEditingRound(null);
+        setEditInput({});
+        setEditWentOut(null);
+        if (updated.length === ROUND_NAMES.length) {
+          finishGame(updated, players);
+        }
+      }
+
+      function resetGame() {
+        setRounds([]);
+        setWinner(null);
+        setWentOut({});
+        setRoundInput({});
+        setGameId(null);
+        setGameName("Pick");
+        setScreen("home");
+      }
+
+      function newGame() {
+        setRounds([]);
+        setWinner(null);
+        setWentOut({});
+        setRoundInput({});
+        setGameId(Date.now());
+        setGameName("Pick");
+        setScreen("game");
+      }
+
+      const s = styles;
+
+      // ── HOME ──────────────────────────────────────────────────────────
+      if (screen === "home") return (
+        <div style={s.shell}>
+          <div style={s.container}>
+            <div style={s.hero}>
+              <div style={s.heroEmoji}>🎲</div>
+              <h1 style={s.heroTitle}>Pick</h1>
+              <p style={s.heroSub}>Threes through Aces. Lowest score wins.</p>
+            </div>
+            <div style={s.card}>
+              {editingName ? (
+                <input autoFocus value={gameName} onChange={e => setGameName(e.target.value)}
+                  onBlur={() => setEditingName(false)} onKeyDown={e => e.key === "Enter" && setEditingName(false)}
+                  style={s.gameNameInput} placeholder="Game name…" />
+              ) : (
+                <div style={s.gameNameRow} onClick={() => setEditingName(true)}>
+                  <span style={s.gameNameText}>{gameName}</span>
+                  <span style={s.editBadge}>✏️</span>
+                </div>
+              )}
+              <div style={s.sectionLabel}>PLAYERS</div>
+              {players.map(p => (
+                <div key={p.id} style={{ ...s.playerChip, background: p.color.light, borderColor: p.color.bg }}>
+                  <div style={{ ...s.colorDot, background: p.color.bg }} />
+                  <span style={s.playerChipName}>{p.name}</span>
+                  <button onClick={() => removePlayer(p.id)} style={s.removeBtn}>×</button>
+                </div>
+              ))}
+              <div style={s.addRow}>
+                <input value={newPlayer} onChange={e => setNewPlayer(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && addPlayer()}
+                  placeholder="Add player…" style={s.addInput} />
+                <button onClick={addPlayer} style={s.addBtn}>+</button>
+              </div>
+            </div>
+            <button onClick={startGame} style={{ ...s.primaryBtn, opacity: players.length < 2 ? 0.4 : 1 }}>
+              Start Game →
+            </button>
+            {history.length > 0 && (
+              <button onClick={() => setScreen("history")} style={s.ghostBtn}>
+                📜 View History ({history.length})
+              </button>
+            )}
+          </div>
+        </div>
+      );
+
+      // ── HISTORY ───────────────────────────────────────────────────────
+      if (screen === "history") return (
+        <div style={s.shell}>
+          <div style={s.container}>
+            <div style={s.topBar}>
+              <button onClick={() => setScreen("home")} style={s.backBtn}>← Back</button>
+              <h2 style={s.topBarTitle}>Game History</h2>
+              <button onClick={() => setHistory([])} style={s.clearBtn}>Clear</button>
+            </div>
+            {history.map(rec => (
+              <div key={rec.id} style={s.historyCard}>
+                <div style={s.historyHeader}>
+                  <span style={s.historyGame}>{rec.game}</span>
+                  <span style={s.historyDate}>{rec.date}</span>
+                </div>
+                <div style={s.historyWinner}>🏆 {rec.winner}</div>
+                <div>
+                  {[...rec.players].sort((a, b) => a.score - b.score).map((p, i) => (
+                    <div key={i} style={s.historyPlayerRow}>
+                      <div style={{ ...s.colorDot, background: p.color.bg }} />
+                      <span style={s.historyPlayerName}>{p.name}</span>
+                      <span style={{ ...s.historyScore, color: p.color.bg }}>{p.score}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+
+      // ── GAME ──────────────────────────────────────────────────────────
+      return (
+        <div style={s.shell}>
+          <Confetti active={showConfetti} />
+          <div style={s.container}>
+            <div style={s.topBar}>
+              <button onClick={resetGame} style={s.backBtn}>← Exit</button>
+              <h2 style={s.topBarTitle}>{gameName}</h2>
+              <span style={s.roundBadge}>
+                {rounds.length < ROUND_NAMES.length ? ROUND_NAMES[rounds.length] : "Done"}
+              </span>
+            </div>
+
+            <div style={s.progressWrap}>
+              {ROUND_NAMES.map((name, i) => (
+                <div key={i} title={name} style={{
+                  ...s.progressSegment,
+                  background: i < rounds.length ? "#A78BFA" : i === rounds.length && !winner ? "#E9D5FF" : "#f0f0f0",
+                }} />
+              ))}
+            </div>
+            <div style={s.progressLabels}>
+              <span style={s.progressLabel}>Threes</span>
+              <span style={s.progressLabel}>{rounds.length}/12</span>
+              <span style={s.progressLabel}>Aces</span>
+            </div>
+
+            {winner && (
+              <div style={s.winnerBanner}>
+                <div style={s.winnerEmoji}>🏆</div>
+                <div style={s.winnerName}>{winner.name} wins!</div>
+                <div style={s.winnerScore}>{winner.total} pts</div>
+              </div>
+            )}
+
+            <div style={s.scoreboard}>
+              {sorted.map((p, i) => {
+                const dealerIndex = rounds.length % players.length;
+                const isDealer = players[dealerIndex]?.id === p.id;
+                return (
+                  <div key={p.id} style={{ ...s.scoreRow, background: i === 0 ? p.color.light : "#fff",
+                    borderLeft: `4px solid ${i === 0 ? p.color.bg : "#eee"}` }}>
+                    <div style={s.rankNum}>{i + 1}</div>
+                    <div style={{ position: "relative", width: 72, height: 72, flexShrink: 0 }}>
+                      <ScoreRing score={maxTotal - p.total + minTotal} max={maxTotal} color={p.color.bg} />
+                      <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%",
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        fontFamily: "Georgia,serif", fontWeight: 700, fontSize: 15, color: "#222" }}>
+                        {p.total}
+                      </div>
+                    </div>
+                    <div style={s.scorePlayerInfo}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span style={s.scorePlayerName}>{p.name}</span>
+                        {isDealer && !winner && <span style={s.dealerBadge}>🃏 deals</span>}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {rounds.length > 0 && (
+              <div style={s.card}>
+                <div style={s.sectionLabel}>ROUND HISTORY — TAP TO EDIT</div>
+                {rounds.map((r, i) => (
+                  <div key={i} onClick={() => openEditRound(i)} style={s.historyRoundRow}>
+                    <div style={s.historyRoundLeft}>
+                      <span style={s.historyRoundNum}>{i + 1}</span>
+                      <span style={s.historyRoundName}>{ROUND_NAMES[i]}</span>
+                    </div>
+                    <div style={s.historyRoundScores}>
+                      {players.map(p => (
+                        <span key={p.id} style={{ ...s.historyRoundPill, background: p.color.light, color: p.color.bg }}>
+                          {wentOut[i] === p.id ? "⭐ " : ""}{p.name.split(" ")[0]}: {r[p.id] ?? 0}
+                        </span>
+                      ))}
+                    </div>
+                    <span style={s.editIcon}>✏️</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!winner && rounds.length < ROUND_NAMES.length && (
+              <div style={s.card}>
+                <div style={s.sectionLabel}>ROUND {rounds.length + 1} — {ROUND_NAMES[rounds.length].toUpperCase()}</div>
+                <div style={s.dealerLine}>
+                  <span style={s.dealerLineText}>🃏 {players[rounds.length % players.length]?.name} deals</span>
+                </div>
+                {players.map(p => (
+                  <div key={p.id} style={s.roundInputRow}>
+                    <div style={{ ...s.colorDot, background: p.color.bg }} />
+                    <span style={s.roundInputName}>{p.name}</span>
+                    <input type="number" inputMode="numeric"
+                      value={roundInput[p.id] ?? ""}
+                      onChange={e => setRoundInput(prev => ({ ...prev, [p.id]: e.target.value }))}
+                      placeholder="0" style={{ ...s.scoreInput, borderColor: p.color.bg }} />
+                  </div>
+                ))}
+                <div style={s.wentOutSection}>
+                  <div style={s.sectionLabel}>WHO WENT OUT?</div>
+                  <div style={s.wentOutPickers}>
+                    {players.map(p => (
+                      <button key={p.id} onClick={() => setRoundWentOut(roundWentOut === p.id ? null : p.id)}
+                        style={{ ...s.wentOutBtn,
+                          background: roundWentOut === p.id ? p.color.bg : p.color.light,
+                          color: roundWentOut === p.id ? "#fff" : p.color.bg,
+                          border: `2px solid ${p.color.bg}`,
+                        }}>
+                        {roundWentOut === p.id ? "⭐ " : ""}{p.name.split(" ")[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button onClick={addRound} style={s.primaryBtn}>Add Round</button>
+              </div>
+            )}
+
+            {winner && (
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                <button onClick={newGame} style={s.primaryBtn}>🔄 New Game (same players)</button>
+                <button onClick={resetGame} style={s.ghostBtn}>✏️ Edit Players</button>
+              </div>
+            )}
+          </div>
+
+          {editingRound !== null && (
+            <div style={s.modalOverlay} onClick={() => setEditingRound(null)}>
+              <div style={s.modalCard} onClick={e => e.stopPropagation()}>
+                <div style={s.modalTitle}>Round {editingRound + 1} — {ROUND_NAMES[editingRound]}</div>
+                {players.map(p => (
+                  <div key={p.id} style={s.roundInputRow}>
+                    <div style={{ ...s.colorDot, background: p.color.bg }} />
+                    <span style={s.roundInputName}>{p.name}</span>
+                    <input type="number" inputMode="numeric"
+                      value={editInput[p.id] ?? ""}
+                      onChange={e => setEditInput(prev => ({ ...prev, [p.id]: e.target.value }))}
+                      style={{ ...s.scoreInput, borderColor: p.color.bg }} />
+                  </div>
+                ))}
+                <div style={s.wentOutSection}>
+                  <div style={s.sectionLabel}>WHO WENT OUT?</div>
+                  <div style={s.wentOutPickers}>
+                    {players.map(p => (
+                      <button key={p.id} onClick={() => setEditWentOut(editWentOut === p.id ? null : p.id)}
+                        style={{ ...s.wentOutBtn,
+                          background: editWentOut === p.id ? p.color.bg : p.color.light,
+                          color: editWentOut === p.id ? "#fff" : p.color.bg,
+                          border: `2px solid ${p.color.bg}`,
+                        }}>
+                        {editWentOut === p.id ? "⭐ " : ""}{p.name.split(" ")[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button onClick={saveEditedRound} style={s.primaryBtn}>Save Changes</button>
+                <button onClick={() => setEditingRound(null)} style={s.ghostBtn}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const styles = {
+      shell: { minHeight: "100vh", background: "linear-gradient(160deg, #f8f4ff 0%, #fff8f0 60%, #f0fff8 100%)", fontFamily: "Georgia, 'Times New Roman', serif", paddingBottom: 60 },
+      container: { maxWidth: 420, margin: "0 auto", padding: "0 16px" },
+      hero: { textAlign: "center", padding: "56px 0 24px" },
+      heroEmoji: { fontSize: 56, marginBottom: 8 },
+      heroTitle: { fontSize: 36, fontWeight: 700, margin: "0 0 6px", background: "linear-gradient(135deg, #A78BFA, #F97316)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", letterSpacing: "-1px" },
+      heroSub: { fontSize: 15, color: "#888", margin: 0, fontStyle: "italic" },
+      card: { background: "#fff", borderRadius: 20, padding: "20px 18px", boxShadow: "0 4px 24px rgba(0,0,0,0.07)", marginBottom: 16 },
+      sectionLabel: { fontSize: 10, fontWeight: 700, letterSpacing: 2, color: "#bbb", fontFamily: "system-ui", marginBottom: 12 },
+      gameNameRow: { display: "flex", alignItems: "center", gap: 8, marginBottom: 18, cursor: "pointer" },
+      gameNameText: { fontSize: 22, fontWeight: 700, color: "#222" },
+      editBadge: { fontSize: 14, opacity: 0.5 },
+      gameNameInput: { fontSize: 22, fontWeight: 700, border: "none", borderBottom: "2px solid #A78BFA", outline: "none", width: "100%", marginBottom: 18, background: "transparent" },
+      playerChip: { display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderRadius: 12, border: "1.5px solid", marginBottom: 8 },
+      playerChipName: { flex: 1, fontSize: 16, fontWeight: 600, color: "#222" },
+      colorDot: { width: 10, height: 10, borderRadius: "50%", flexShrink: 0 },
+      removeBtn: { background: "none", border: "none", fontSize: 20, cursor: "pointer", color: "#ccc", lineHeight: 1, padding: 0, fontFamily: "system-ui" },
+      addRow: { display: "flex", gap: 8, marginTop: 8 },
+      addInput: { flex: 1, padding: "12px 14px", borderRadius: 12, border: "1.5px solid #eee", fontSize: 16, outline: "none", fontFamily: "inherit" },
+      addBtn: { width: 48, height: 48, borderRadius: 12, background: "linear-gradient(135deg, #A78BFA, #7C3AED)", border: "none", color: "#fff", fontSize: 24, cursor: "pointer", fontFamily: "system-ui" },
+      primaryBtn: { width: "100%", padding: "16px", borderRadius: 16, background: "linear-gradient(135deg, #A78BFA, #7C3AED)", border: "none", color: "#fff", fontSize: 17, fontWeight: 700, cursor: "pointer", marginBottom: 12, fontFamily: "inherit", boxShadow: "0 4px 16px rgba(124,58,237,0.3)" },
+      ghostBtn: { width: "100%", padding: "14px", borderRadius: 16, background: "transparent", border: "1.5px solid #ddd", color: "#888", fontSize: 15, cursor: "pointer", fontFamily: "inherit", marginBottom: 12 },
+      topBar: { display: "flex", alignItems: "center", gap: 12, padding: "20px 0 16px" },
+      backBtn: { background: "none", border: "none", color: "#A78BFA", fontSize: 15, cursor: "pointer", fontFamily: "inherit", padding: 0 },
+      topBarTitle: { flex: 1, textAlign: "center", fontSize: 18, fontWeight: 700, margin: 0 },
+      roundBadge: { background: "#F3F0FF", color: "#7C3AED", padding: "4px 10px", borderRadius: 20, fontSize: 12, fontWeight: 700, fontFamily: "system-ui" },
+      clearBtn: { background: "none", border: "none", color: "#F97316", fontSize: 13, cursor: "pointer", fontFamily: "inherit" },
+      winnerBanner: { background: "linear-gradient(135deg, #FFF8E0, #FFF0D0)", borderRadius: 20, padding: "20px 18px", textAlign: "center", marginBottom: 16, border: "2px solid #FFE66D" },
+      winnerEmoji: { fontSize: 40 },
+      winnerName: { fontSize: 24, fontWeight: 700, color: "#222", marginTop: 4 },
+      winnerScore: { fontSize: 15, color: "#F97316", fontWeight: 600 },
+      progressWrap: { display: "flex", gap: 3, marginBottom: 4 },
+      progressSegment: { flex: 1, height: 6, borderRadius: 3, transition: "background 0.3s ease" },
+      progressLabels: { display: "flex", justifyContent: "space-between", marginBottom: 16 },
+      progressLabel: { fontSize: 10, color: "#bbb", fontFamily: "system-ui", fontWeight: 600 },
+      scoreboard: { marginBottom: 16 },
+      scoreRow: { display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 16, marginBottom: 8, boxShadow: "0 2px 8px rgba(0,0,0,0.05)" },
+      rankNum: { fontSize: 13, fontWeight: 700, color: "#ccc", width: 16, textAlign: "center", fontFamily: "system-ui" },
+      scorePlayerInfo: { flex: 1 },
+      scorePlayerName: { fontSize: 16, fontWeight: 700, color: "#222" },
+      dealerBadge: { fontSize: 11, background: "#FFF3CD", color: "#92610A", padding: "2px 8px", borderRadius: 8, fontFamily: "system-ui", fontWeight: 700 },
+      dealerLine: { marginBottom: 14, paddingBottom: 12, borderBottom: "1px dashed #eee" },
+      dealerLineText: { fontSize: 13, color: "#92610A", background: "#FFF3CD", padding: "4px 12px", borderRadius: 10, fontFamily: "system-ui", fontWeight: 600 },
+      historyRoundRow: { display: "flex", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "1px solid #f5f5f5", cursor: "pointer" },
+      historyRoundLeft: { display: "flex", alignItems: "center", gap: 6, minWidth: 80 },
+      historyRoundNum: { fontSize: 11, fontWeight: 700, color: "#bbb", fontFamily: "system-ui", width: 16 },
+      historyRoundName: { fontSize: 13, fontWeight: 600, color: "#555" },
+      historyRoundScores: { flex: 1, display: "flex", gap: 4, flexWrap: "wrap" },
+      historyRoundPill: { fontSize: 11, padding: "2px 7px", borderRadius: 8, fontFamily: "system-ui", fontWeight: 600 },
+      editIcon: { fontSize: 13, opacity: 0.3 },
+      modalOverlay: { position: "fixed", top: 0, left: 0, width: "100%", height: "100%", background: "rgba(0,0,0,0.4)", zIndex: 100, display: "flex", alignItems: "flex-end", justifyContent: "center" },
+      modalCard: { background: "#fff", borderRadius: "20px 20px 0 0", padding: "24px 20px 48px", width: "100%", maxWidth: 420, boxShadow: "0 -8px 32px rgba(0,0,0,0.15)" },
+      modalTitle: { fontSize: 17, fontWeight: 700, color: "#222", marginBottom: 18, textAlign: "center" },
+      roundInputRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 10 },
+      roundInputName: { flex: 1, fontSize: 16, color: "#333", fontWeight: 600 },
+      wentOutSection: { marginTop: 14, paddingTop: 12, borderTop: "1px dashed #eee" },
+      wentOutPickers: { display: "flex", gap: 8, flexWrap: "wrap" },
+      wentOutBtn: { padding: "7px 14px", borderRadius: 20, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "system-ui" },
+      scoreInput: { width: 72, padding: "10px 12px", borderRadius: 12, border: "2px solid", fontSize: 16, textAlign: "center", outline: "none", fontFamily: "inherit" },
+      historyCard: { background: "#fff", borderRadius: 20, padding: "18px", boxShadow: "0 4px 16px rgba(0,0,0,0.06)", marginBottom: 14 },
+      historyHeader: { display: "flex", justifyContent: "space-between", marginBottom: 6 },
+      historyGame: { fontSize: 17, fontWeight: 700, color: "#222" },
+      historyDate: { fontSize: 12, color: "#bbb", fontFamily: "system-ui" },
+      historyWinner: { fontSize: 14, color: "#F97316", fontWeight: 600, marginBottom: 10 },
+      historyPlayerRow: { display: "flex", alignItems: "center", gap: 8, marginBottom: 5 },
+      historyPlayerName: { flex: 1, fontSize: 14, color: "#555" },
+      historyScore: { fontSize: 15, fontWeight: 700, fontFamily: "system-ui" },
+    };
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
